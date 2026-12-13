@@ -1,0 +1,9 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: api_products
+      POSTGRES_USER: marco
+      POSTGRES_PASSWORD: senha_local_de_estudo
+    ports:
+       - "127.0.0.1:5432:5432"
