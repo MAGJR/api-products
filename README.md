@@ -4,6 +4,24 @@ API de pedidos desenvolvida em Node.js, TypeScript, Express e PostgreSQL.
 
 O projeto foi construído como um exercício de backend orientado a domínio, com foco em separação de responsabilidades, transações e concorrência na baixa de estoque.
 
+## A última unidade: o que acontece com duas compras?
+
+Com **1 unidade** em estoque, duas requisições tentam comprar **1 unidade cada**. Uma cria o pedido (`201 Created`), a outra recebe `409 Conflict`, e o estoque termina em `0`.
+
+A checagem e a baixa acontecem na mesma instrução, sem depender de um `SELECT` anterior para decidir se ainda há estoque:
+
+```sql
+UPDATE products
+SET stock = stock - $1
+WHERE id = $2 AND stock >= $1;
+```
+
+Se nenhuma linha é alterada, o repositório sinaliza estoque insuficiente. O pedido, os itens e as baixas fazem parte da mesma transação. Se qualquer item falha, o `ROLLBACK` desfaz as alterações daquele pedido, inclusive baixas de itens anteriores.
+
+Veja os [testes de integração com PostgreSQL](tests/integration/repositories/postgreOrderRepository.spec.ts), que cobrem persistência, falta de estoque e a disputa pela última unidade.
+
+
+
 ## Tecnologias
 
 - Node.js 24
