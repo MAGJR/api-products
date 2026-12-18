@@ -5,8 +5,13 @@ import type { ProductRepository } from "../../repository/productRepository"
 import type { OrderRepository } from "../../repository/orderRepository"
 import { ProductNotFoundError } from "../../errors/productNotFoundError"
 import { InvalidOrderError } from "../../errors/invalidOrderError"
+import {
+    hashCreateOrderRequest
+} from "../../idempotency/hashCreateOrderRequest"
+
 
 export type CreateOrderInput = {
+    idempotencyKey: string
     items: {
         productId: string
         quantity: number
@@ -55,9 +60,15 @@ export class CreateOrderUseCase {
             total
         }
 
-        await this.orderRepository.create(order)
+        const requestHash = hashCreateOrderRequest(input)
 
-        return order
+        const result = await this.orderRepository.createIdempotent(
+            order,
+            input.idempotencyKey,
+            requestHash
+        )
+
+        return result.order
     }
 
 

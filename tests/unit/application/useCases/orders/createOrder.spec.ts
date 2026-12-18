@@ -42,8 +42,14 @@ describe("CreateOrderUseCase", () => {
     } as ProductRepository
 
     const orderRepository = {
-        create: jest.fn()
-    } as OrderRepository
+        create: jest.fn(),
+        createIdempotent: jest
+            .fn()
+            .mockImplementation(async (order) => ({
+                order,
+                replayed: false
+            }))
+    } as unknown as OrderRepository
 
     const sut = new CreateOrderUseCase(
         productRepository,
@@ -52,6 +58,7 @@ describe("CreateOrderUseCase", () => {
 
     await expect(
         sut.execute({
+            idempotencyKey: "key-123",
             items: [
                 {
                     productId: "999",
@@ -76,8 +83,14 @@ it("should create an order successfully", async () => {
     } as ProductRepository
 
     const orderRepository = {
-        create: jest.fn()
-    } as OrderRepository
+        create: jest.fn(),
+        createIdempotent: jest
+            .fn()
+            .mockImplementation(async (order) => ({
+                order,
+                replayed: false
+            }))
+    } as unknown as OrderRepository
 
     const sut = new CreateOrderUseCase(
         productRepository,
@@ -85,6 +98,7 @@ it("should create an order successfully", async () => {
     )
 
     const order = await sut.execute({
+        idempotencyKey: "key-123",
         items: [
             {
                 productId: "1",
@@ -93,7 +107,7 @@ it("should create an order successfully", async () => {
         ]
     })
 
-    expect(orderRepository.create).toHaveBeenCalledTimes(1)
+    expect(orderRepository.createIdempotent).toHaveBeenCalledTimes(1)
     expect(order.status).toBe("pending")
     expect(order.items).toHaveLength(1)
     expect(order.items[0].quantity).toBe(2)

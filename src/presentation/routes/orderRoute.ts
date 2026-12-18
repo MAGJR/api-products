@@ -16,7 +16,17 @@ export class OrderRoute {
     private createOrder () {
         this.router.post("/orders", async (req: Request, res: Response) => {
           try {
-            const order = await this.createOrderUseCase.execute(req.body);
+            const idempotencyKey = req.header("Idempotency-Key")
+                if(!idempotencyKey) {
+                    return res.status(400).json({
+                        error: 'Idempotency-Key header is required'
+                    })
+                }
+
+            const order = await this.createOrderUseCase.execute({
+                ...req.body,
+                idempotencyKey
+            });
             res.status(201).json(order);
             
           } catch (error) {

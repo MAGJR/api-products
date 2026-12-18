@@ -1,8 +1,9 @@
 import { InsufficientStockError } from "../../application/errors/insufficientStockError";
-import { OrderRepository } from "../../application/repository/orderRepository";
+import { IdempotentOrderResult, OrderRepository } from "../../application/repository/orderRepository";
 import { Order } from "../../domain/entities/orders/orders"
-import { Pool }  from "pg"
+import { Pool, PoolClient }  from "pg"
 import { Money } from "../../domain/valueObjects/money";
+import { IdempotencyConflictError } from "../../application/errors/idempotencyConflictError";
 
 export class PostgreOrderRepository implements OrderRepository {
     constructor(
@@ -16,49 +17,7 @@ export class PostgreOrderRepository implements OrderRepository {
     
     try {
         await client.query('BEGIN');
-
-        const updateStockQuery = `
-        UPDATE products
-        SET stock = stock - $1
-        WHERE id = $2 AND stock >= $1
-        `
-        
-        const orderInsertQuery = `
-            INSERT INTO orders (id, status, total)
-            VALUES ($1, $2, $3)
-        `;
-
-        const itemInsertQuery = `
-            INSERT INTO order_items
-            (id, order_id, product_id, quantity, unit_price)
-            VALUES ($1, $2, $3, $4, $5)
-        `
-
-        await client.query(orderInsertQuery, [
-            order.id, 
-            order.status, 
-            order.total.getValue()
-        ]);
-        
-        
-        for (const item of order.items) {
-            const stockResult = await client.query(
-            updateStockQuery,
-            [item.quantity, item.productId]
-            )
-
-         if (stockResult.rowCount === 0) {
-            throw new InsufficientStockError(item.productId)
-         };
-
-            await client.query(itemInsertQuery, [
-            item.id,
-            order.id,
-            item.productId,
-            item.quantity,
-            item.unitPrice.getValue()
-            ])
-        }
+        await this.insertOrderWithClient(client, order)
 
         await client.query("COMMIT")
         console.log("Order inserted successfully:", order.id);
@@ -70,6 +29,148 @@ export class PostgreOrderRepository implements OrderRepository {
     } finally {
         client.release();
     }
+    }
+
+    async createIdempotent(
+        order: Order,
+        idempotencyKey: string,
+        requestHash: string
+    ): Promise<IdempotentOrderResult> {
+        const client = await this.pool.connect()
+        
+        try {
+         await client.query("BEGIN")
+
+         const idempotencyResult = await client.query(
+           `
+        INSERT INTO idempotency_keys (
+          idempotency_key,
+          request_hash
+         )
+        VALUES ($1, $2)
+        ON CONFLICT (idempotency_key) DO NOTHING
+        RETURNING idempotency_key, request_hash, order_id
+           `,
+           [idempotencyKey, requestHash]
+        )
+        
+        if(idempotencyResult.rows.length === 0) {
+            const existingResult = client.query (
+                `
+                SELECT request_hash, order_id
+                FROM idempotency_keys
+                WHERE idempotency_key = $1
+                FOR UPDATE
+                `,
+                [idempotencyKey]
+            )
+            const existing = (await existingResult).rows[0]
+
+            if(!existing) {
+                throw new Error("Idempotency record not found")
+                 
+            }
+
+            if(existing.request_hash !== requestHash) {
+                throw new IdempotencyConflictError()
+            }
+
+            if(!existing.order_id) {
+                 throw new Error("Idempotency operation is still in progress")
+            }
+
+            const existingOrder = await this.findById(existing.order_id)
+
+            if(!existingOrder) {
+                throw new Error ("Order linked to idempotency key was not found")
+            }
+
+            await client.query("COMMIT")
+
+            return {
+                order: existingOrder,
+                replayed: true
+            }
+        }
+
+        await this.insertOrderWithClient(client, order)
+
+        await client.query(
+            `
+            UPDATE idempotency_keys
+            SET order_id = $1
+            WHERE idempotency_key = $2
+            `,
+            [order.id, idempotencyKey]
+        )
+
+        await client.query("COMMIT")
+
+        return {
+            order,
+            replayed: false
+        }
+
+        } catch (error) {
+         await client.query("ROLLBACK")
+         throw error   
+        } finally {
+            client.release()
+        }
+        
+    }
+
+    private async  insertOrderWithClient(
+        client: PoolClient,
+        order: Order
+    ): Promise<void> {
+        await client.query(
+            `
+            INSERT INTO orders (id, status, total)
+            VALUES ($1, $2, $3)
+            `, 
+            [
+                order.id,
+                order.status,
+                order.total.getValue()
+            ]
+        )
+        for (const item of order.items) {
+            const stockResult = await client.query(
+                `
+                UPDATE products
+                SET stock = stock - $1
+                WHERE id = $2
+                    AND stock >= $1
+                `,
+                [item.quantity, item.productId]
+            )
+
+         if(stockResult.rowCount === 0) {
+            throw new InsufficientStockError(item.productId)
+         }
+
+         await client.query(
+            `
+            INSERT INTO order_items (
+                id,
+                order_id,
+                product_id,
+                quantity,
+                unit_price
+            )
+            VALUES ($1, $2, $3, $4, $5)
+            `,
+            [
+                item.id,
+                order.id,
+                item.productId,
+                item.quantity,
+                item.unitPrice.getValue()
+            ]
+         )
+        }
+
     }
 
     async findById(id: string): Promise<Order | null> {
